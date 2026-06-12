@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Smart AI Form Filler",
+  "version": "1.0.0",
+  "description": "Privacy-first intelligent form filling extension. All data stays on your device.",
+  "permissions": ["storage", "activeTab"],
+  "action": {
+    "default_popup": "index.html"
+  },
+  "options_page": "options.html",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "fill-form": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+F",
+        "mac": "Command+Shift+F"
+      },
+      "description": "Fill active form"
+    }
+  }
+}

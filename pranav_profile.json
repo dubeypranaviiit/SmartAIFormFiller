@@ -1,0 +1,23 @@
+[
+  {
+    "id": "pranav_profile",
+    "name": "Pranav Abhimanyu",
+    "icon": "👨‍💻",
+    "fields": {
+      "fullName": "Pranav Abhimanyu",
+      "email": "dpranav504@gmail.com",
+      "phone": "+918092599674",
+      "linkedIn": "https://linkedin.com/in/pranava2008",
+      "github": "https://github.com/dubeypranaviit",
+      "portfolio": "",
+      "university": "Indian Institute of Information Technology Ranchi",
+      "degree": "B.Tech in Electronics and Communication Engineering",
+      "cgpa": "8.61",
+      "graduationYear": "2027",
+      "skills": "C, C++, JavaScript, TypeScript, SQL, React.js, Next.js, Tailwind CSS, Node.js, Express.js, MongoDB, PostgreSQL, JWT, Clerk, Firebase Auth, Passport.js, Git, Postman, Stripe, Razorpay, Cloudinary, Gemini API, Docker, AWS (EC2, S3, Lambda), DSA",
+      "achievements": "Top 5 percentile in JEE Mains, 450+ DSA problems solved"
+    },
+    "createdAt": 1781284000000,
+    "updatedAt": 1781284000000
+  }
+]
