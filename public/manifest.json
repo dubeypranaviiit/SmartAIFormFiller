@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "description": "Privacy-first intelligent form filling extension. All data stays on your device.",
   "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://api.groq.com/*"
+  ],
   "action": {
     "default_popup": "index.html"
   },

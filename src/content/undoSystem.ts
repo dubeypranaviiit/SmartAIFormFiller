@@ -8,13 +8,13 @@
 
 import { buildUniqueSelector } from '../heuristics/heuristicsEngine';
 import type { UndoEntry } from '../types';
-import { dispatchEvents } from '../mapping/mappingEngine';
+import { dispatchEvents, getElementValue, setNativeValue, isContentEditable } from '../mapping/mappingEngine';
 
 // ────────────────────────────────────────────────────────────────────
 // Module-scoped undo stack
 // ────────────────────────────────────────────────────────────────────
 
-type FormElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+type FormElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
 
 /** Session-scoped undo stack (LIFO). */
 let undoStack: UndoEntry[][] = [];
@@ -34,7 +34,7 @@ export function captureFormState(elements: FormElement[]): UndoEntry[] {
     const selector = buildUniqueSelector(element);
     entries.push({
       selector,
-      previousValue: element.value ?? '',
+      previousValue: getElementValue(element),
       tagName: element.tagName,
     });
   }
@@ -65,19 +65,13 @@ export function restoreFormState(entries: UndoEntry[]): number {
       // Restore value
       if (element instanceof HTMLSelectElement) {
         element.value = entry.previousValue;
+      } else if (isContentEditable(element)) {
+        // Handle contenteditable / role=textbox elements
+        element.focus();
+        element.textContent = entry.previousValue;
       } else {
         // Use native setter for React compatibility
-        const proto =
-          element instanceof HTMLTextAreaElement
-            ? HTMLTextAreaElement.prototype
-            : HTMLInputElement.prototype;
-
-        const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
-        if (descriptor?.set) {
-          descriptor.set.call(element, entry.previousValue);
-        } else {
-          element.value = entry.previousValue;
-        }
+        setNativeValue(element, entry.previousValue);
       }
 
       // Dispatch events so frameworks pick up the change

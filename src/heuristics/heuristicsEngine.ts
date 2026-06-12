@@ -3,6 +3,9 @@
  *
  * Provides confidence-scored field matching using Levenshtein distance,
  * token overlap, attribute extraction, and weighted keyword matching.
+ *
+ * Supports standard form elements, contenteditable divs, role="textbox",
+ * and complex form structures (Google Forms, LinkedIn, etc.).
  */
 
 import { FIELD_KEYWORDS, type MatchSource } from '../types';
@@ -112,15 +115,29 @@ export interface FieldInfo {
 
 /**
  * Extracts all heuristically-relevant attributes from a form element.
+ * Handles standard inputs, contenteditable divs, and role-based elements.
  */
 export function extractFieldInfo(
-  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement
 ): FieldInfo {
   const id = (element.id || '').trim();
   const name = (element.getAttribute('name') || '').trim();
-  const placeholder = (element.getAttribute('placeholder') || '').trim();
+  const placeholder = (element.getAttribute('placeholder') ||
+                       element.getAttribute('data-placeholder') || '').trim();
   const ariaLabel = (element.getAttribute('aria-label') || '').trim();
-  const type = (element.getAttribute('type') || element.tagName.toLowerCase()).trim();
+
+  // Determine type: check attribute first, then tag, then role
+  let type = (element.getAttribute('type') || '').trim();
+  if (!type) {
+    const tagName = element.tagName.toLowerCase();
+    if (tagName === 'textarea') type = 'textarea';
+    else if (tagName === 'select') type = 'select';
+    else if (element.getAttribute('role') === 'textbox') type = 'textbox';
+    else if (element.getAttribute('role') === 'combobox') type = 'combobox';
+    else if (element.isContentEditable) type = 'contenteditable';
+    else type = tagName;
+  }
+
   const labelText = findLabelText(element);
   const surroundingText = extractSurroundingText(element);
 
@@ -129,7 +146,9 @@ export function extractFieldInfo(
 
 /**
  * Find the <label> text associated with this element.
- * Tries: <label for="id">, wrapping <label>, preceding sibling label.
+ * Tries: <label for="id">, wrapping <label>, preceding sibling label,
+ * aria-labelledby, aria-label, Google Forms titles, LinkedIn labels,
+ * generic heading/label classes, and bold text patterns.
  */
 function findLabelText(element: HTMLElement): string {
   // 1. <label for="id">
@@ -169,42 +188,158 @@ function findLabelText(element: HTMLElement): string {
     if (parts.length) return parts.join(' ');
   }
 
+  // 5. Check aria-label directly on the element
+  const ariaLabel = element.getAttribute('aria-label');
+  if (ariaLabel && ariaLabel.trim()) return ariaLabel.trim();
+
+  // 6. Walk up parents to extract question/header text
+  //    Traversal depth = 10 for deeply nested forms (Google Forms, LinkedIn)
+  let curr: HTMLElement | null = element;
+  for (let i = 0; i < 10; i++) {
+    if (!curr) break;
+
+    // Google Forms question title classes (multiple versions)
+    const googleFormSelectors = [
+      '.M7eMe',          // Question title text
+      '.Qr7Oae',         // Question container title
+      '.M4DNQ',          // Another question title variant
+      '.freebirdFormviewerComponentsQuestionBaseTitle',
+      '.freebirdFormviewerComponentsQuestionBaseHeader',
+    ];
+
+    for (const selector of googleFormSelectors) {
+      const titleEl = curr.querySelector(selector);
+      if (titleEl && titleEl.textContent) {
+        // Also grab description if present
+        const desc = curr.querySelector('.Ho3o1e, .M4DNQ ~ .bAXJCe, .freebirdFormviewerComponentsQuestionBaseDescription');
+        const descText = desc && desc.textContent ? ` (${desc.textContent.trim()})` : '';
+        return (titleEl.textContent.trim() + descText).substring(0, 500);
+      }
+    }
+
+    // LinkedIn form labels
+    const linkedInLabel = curr.querySelector(
+      '.fb-dash-form-element__label, .artdeco-text-input--label, .t-14.t-bold, ' +
+      '.jobs-easy-apply-form-section__group-title'
+    );
+    if (linkedInLabel && linkedInLabel.textContent) {
+      return linkedInLabel.textContent.trim().substring(0, 500);
+    }
+
+    // Generic question/label/heading patterns
+    const genericSelectors = [
+      '[role="heading"]',
+      'h1', 'h2', 'h3', 'h4',
+      '.question-title',
+      '.form-label',
+      '.field-label',
+      '.label',
+      '.form-group > label',
+      '.form__label',
+      '.input-label',
+      'legend',
+      '.MuiFormLabel-root',     // Material UI
+      '.MuiInputLabel-root',    // Material UI v5
+      '.ant-form-item-label',   // Ant Design
+      '.chakra-form__label',    // Chakra UI
+      '.el-form-item__label',   // Element UI
+    ];
+
+    const questionText = curr.querySelector(genericSelectors.join(', '));
+    if (questionText && questionText.textContent) {
+      return questionText.textContent.trim().substring(0, 500);
+    }
+
+    // Check for bold text or strong elements that might serve as labels
+    const boldText = curr.querySelector(
+      ':scope > strong, :scope > b, :scope > .bold, :scope > .font-bold, :scope > .fw-bold'
+    );
+    if (boldText && boldText.textContent && boldText.textContent.trim().length < 200) {
+      return boldText.textContent.trim();
+    }
+
+    // Check for any direct text content in the parent that looks like a label
+    if (curr !== element) {
+      const directText = getDirectTextContent(curr);
+      if (directText && directText.length > 2 && directText.length < 200) {
+        return directText;
+      }
+    }
+
+    curr = curr.parentElement;
+  }
+
   return '';
 }
 
 /**
- * Extract text from parent and immediate sibling elements to provide
+ * Get the direct text content of an element (excluding child element text).
+ */
+function getDirectTextContent(element: HTMLElement): string {
+  const parts: string[] = [];
+  for (const node of Array.from(element.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const t = (node.textContent || '').trim();
+      if (t) parts.push(t);
+    }
+  }
+  return parts.join(' ').trim();
+}
+
+/**
+ * Extract text from parent and sibling elements to provide
  * additional context for heuristic matching.
+ * Walks up multiple parent levels for comprehensive context.
  */
 function extractSurroundingText(element: HTMLElement): string {
   const parts: string[] = [];
 
-  // Parent's direct text (not from child elements)
-  const parent = element.parentElement;
-  if (parent) {
+  // Walk up multiple parent levels to gather context (3 levels)
+  let current: HTMLElement | null = element;
+  for (let depth = 0; depth < 3; depth++) {
+    const parent = current?.parentElement;
+    if (!parent) break;
+
+    // Parent's direct text (not from child elements)
     for (const node of Array.from(parent.childNodes)) {
       if (node.nodeType === Node.TEXT_NODE) {
         const t = (node.textContent || '').trim();
-        if (t) parts.push(t);
+        if (t && t.length < 200) parts.push(t);
       }
     }
+
+    current = parent;
   }
 
-  // Previous sibling text
-  const prev = element.previousElementSibling;
-  if (prev && !['INPUT', 'SELECT', 'TEXTAREA'].includes(prev.tagName)) {
-    const t = (prev.textContent || '').trim();
-    if (t && t.length < 100) parts.push(t);
+  // Previous sibling text (look back up to 3 siblings)
+  let prevSibling = element.previousElementSibling;
+  let siblingCount = 0;
+  while (prevSibling && siblingCount < 3) {
+    if (!['INPUT', 'SELECT', 'TEXTAREA'].includes(prevSibling.tagName)) {
+      const t = (prevSibling.textContent || '').trim();
+      if (t && t.length < 200) {
+        parts.push(t);
+        break; // Take the closest relevant sibling
+      }
+    }
+    prevSibling = prevSibling.previousElementSibling;
+    siblingCount++;
   }
 
   // Next sibling text (sometimes labels come after)
   const next = element.nextElementSibling;
   if (next && !['INPUT', 'SELECT', 'TEXTAREA'].includes(next.tagName)) {
     const t = (next.textContent || '').trim();
-    if (t && t.length < 100) parts.push(t);
+    if (t && t.length < 200) parts.push(t);
   }
 
-  return parts.join(' ').substring(0, 300);
+  // Check for data attributes that might contain label info
+  const dataLabel = element.getAttribute('data-label') ||
+                    element.getAttribute('data-field-label') ||
+                    element.getAttribute('data-question');
+  if (dataLabel) parts.push(dataLabel.trim());
+
+  return parts.join(' ').substring(0, 500);
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -218,7 +353,7 @@ function extractSurroundingText(element: HTMLElement): string {
  * Priority: id → name attribute → path-based selector.
  */
 export function buildUniqueSelector(
-  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
+  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement
 ): string {
   // 1. ID-based selector
   if (element.id) {
@@ -380,7 +515,7 @@ export interface BestMatchResult {
  * scored above a minimum threshold (0.3).
  */
 export function findBestMatch(
-  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement,
   profileFields: Record<string, string>
 ): BestMatchResult | null {
   const fieldInfo = extractFieldInfo(element);

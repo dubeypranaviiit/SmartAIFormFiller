@@ -140,6 +140,12 @@ async function handleFillFormCommand(): Promise<void> {
           confidenceThreshold: settings.confidenceThreshold ?? 0.6,
           enableConfidenceThreshold: settings.enableConfidenceThreshold ?? true,
         },
+        ai: {
+          enableGroq: settings.enableGroq ?? false,
+          groqApiKey: settings.groqApiKey ?? '',
+          groqModel: settings.groqModel ?? 'llama-3.3-70b-versatile',
+          resumeText: settings.resumeText ?? '',
+        },
       },
     } satisfies ExtensionMessage);
   } catch (err) {
@@ -157,7 +163,45 @@ chrome.runtime.onMessage.addListener(
     sender: chrome.runtime.MessageSender,
     sendResponse: (response?: unknown) => void
   ) => {
-    handleBackgroundMessage(message, sender, sendResponse);
+    if (message?.type === 'GENERATE_AI_VALUES') {
+      const payload = message.payload || {};
+      const { fields = [], resumeText = '', groqApiKey = '', groqModel = '' } = payload;
+
+      if (!groqApiKey) {
+        sendResponse({ success: false, error: 'No Groq API key configured' });
+        return false;
+      }
+
+      chrome.storage.local.set({ 
+        lastAiStatus: `Calling Groq API (${fields.length} fields)...`,
+        lastAiError: null 
+      });
+
+      callGroqAPI(fields, resumeText, groqApiKey, groqModel)
+        .then(async (aiValues) => {
+          await chrome.storage.local.set({ lastAiStatus: 'Groq API call succeeded!' });
+          sendResponse({ success: true, values: aiValues });
+        })
+        .catch(async (err) => {
+          const errMsg = err instanceof Error ? err.message : 'Groq API call failed';
+          await chrome.storage.local.set({ 
+            lastAiStatus: 'Groq API call failed', 
+            lastAiError: errMsg 
+          });
+          sendResponse({ success: false, error: errMsg });
+        });
+
+      return true; // Keep channel open for async response
+    }
+
+    handleBackgroundMessage(message, sender, sendResponse).catch((err) => {
+      console.error('[FormFill:BG] Error in handleBackgroundMessage:', err);
+      try {
+        sendResponse({ success: false, error: err instanceof Error ? err.message : 'Internal error' });
+      } catch {
+        // ignore
+      }
+    });
     return true; // keep channel open for async response
   }
 );
@@ -247,5 +291,104 @@ async function sendMessageToActiveTab(
     }
   } catch (err) {
     console.warn('[FormFill:BG] Could not send message to active tab:', err);
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────
+// Groq API Integration
+// ────────────────────────────────────────────────────────────────────
+
+interface FieldDescriptor {
+  id: string;
+  name: string;
+  type: string;
+  label: string;
+  placeholder: string;
+  tagName: string;
+  options?: string[];
+}
+
+/**
+ * Calls the Groq API to generate values for unmatched form fields.
+ * Uses JSON mode for structured responses.
+ */
+async function callGroqAPI(
+  fields: FieldDescriptor[],
+  resumeText: string,
+  apiKey: string,
+  model: string
+): Promise<Record<string, string>> {
+  const fieldDescriptions = fields
+    .map((f, i) => {
+      const parts = [`Field ${i + 1}:`];
+      if (f.label) parts.push(`label="${f.label}"`);
+      if (f.name) parts.push(`name="${f.name}"`);
+      if (f.id) parts.push(`id="${f.id}"`);
+      if (f.placeholder) parts.push(`placeholder="${f.placeholder}"`);
+      if (f.type) parts.push(`type="${f.type}"`);
+      if (f.tagName) parts.push(`tag="${f.tagName}"`);
+      if (f.options && f.options.length > 0) {
+        parts.push(`options=[${f.options.map(opt => `"${opt}"`).join(', ')}]`);
+      }
+      return parts.join(' ');
+    })
+    .join('\n');
+
+  const systemPrompt = `You are a smart form-filling assistant. Given a user's resume/profile and a list of form fields, generate the most appropriate values for each field.
+
+Rules:
+- Return a JSON object where each key is the field's "id" (or "name" if id is empty) and the value is the string to fill in.
+- For text inputs, provide concise, accurate values extracted or inferred from the resume.
+- For textarea fields (essays, cover letters, "why" questions), generate thoughtful, well-written responses based on the resume context and the field's label/placeholder.
+- For select/dropdown fields (tag="select"), you MUST select one of the values listed in the "options" array. Choose the most appropriate option based on the user's resume/profile and the field label. Return the exact selected option string.
+- If you truly cannot determine a value, omit that field from the response.
+- Do NOT include any explanation, only return the JSON object.`;
+
+  const userPrompt = `Here is the user's resume/profile information:
+
+---
+${resumeText}
+---
+
+Here are the form fields that need values:
+
+${fieldDescriptions}
+
+Return a JSON object mapping each field identifier to its appropriate value.`;
+
+  const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      response_format: { type: 'json_object' },
+      temperature: 0.3,
+      max_tokens: 4096,
+    }),
+  });
+
+  if (!response.ok) {
+    const errBody = await response.text();
+    throw new Error(`Groq API error ${response.status}: ${errBody}`);
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+
+  if (!content) {
+    throw new Error('Groq API returned empty response');
+  }
+
+  try {
+    return JSON.parse(content) as Record<string, string>;
+  } catch {
+    throw new Error('Failed to parse Groq API response as JSON');
   }
 }

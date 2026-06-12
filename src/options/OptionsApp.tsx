@@ -31,6 +31,9 @@ import {
   Globe,
   ArrowRight,
   Copy,
+  ExternalLink,
+  Brain,
+  Key,
 } from 'lucide-react';
 
 /* ────────────────────────────────────────────
@@ -122,6 +125,31 @@ export default function OptionsApp() {
   } = store;
 
   const [activeTab, setActiveTab] = useState<TabKey>('profiles');
+  const [aiStatus, setAiStatus] = useState<string>('');
+  const [aiError, setAiError] = useState<string>('');
+
+  useEffect(() => {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.get(['lastAiStatus', 'lastAiError'], (res) => {
+        setAiStatus(res.lastAiStatus || 'No AI calls made yet.');
+        setAiError(res.lastAiError || '');
+      });
+
+      const listener = (changes: { [key: string]: chrome.storage.StorageChange }, areaName: string) => {
+        if (areaName === 'local') {
+          if (changes.lastAiStatus) {
+            setAiStatus(changes.lastAiStatus.newValue || 'No AI calls made yet.');
+          }
+          if (changes.lastAiError) {
+            setAiError(changes.lastAiError.newValue || '');
+          }
+        }
+      };
+      chrome.storage.onChanged.addListener(listener);
+      return () => chrome.storage.onChanged.removeListener(listener);
+    }
+  }, []);
+
   const [expandedProfileId, setExpandedProfileId] = useState<string | null>(null);
   const [showNewProfile, setShowNewProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState('');
@@ -738,6 +766,139 @@ export default function OptionsApp() {
                       confidence will be skipped
                     </span>
                   </div>
+                </div>
+              )}
+            </div>
+
+            {/* ── AI Form Filling (Groq Fallback) ── */}
+            <div className="glass-card p-5 mb-6">
+              <div className="flex items-center gap-2 mb-4">
+                <Brain className="w-5 h-5 text-purple-400" />
+                <p className="section-title mb-0">AI Form Filling (Groq Fallback)</p>
+                <a
+                  href="https://console.groq.com/keys"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="ml-auto flex items-center gap-1 text-[11px] text-brand-400 hover:text-brand-300 transition-colors"
+                >
+                  Get API Key <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
+              <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-purple-500/10 border border-purple-500/20 mb-4">
+                <Info className="w-4 h-4 text-purple-400 flex-shrink-0" />
+                <p className="text-xs text-purple-300/80">
+                  When enabled, unmatched fields and essay questions are sent to Groq's API along with your resume to generate intelligent responses.
+                </p>
+              </div>
+
+              <Toggle
+                checked={settings.enableGroq}
+                onChange={(v) => updateSettings({ enableGroq: v })}
+                label="Enable AI Fallback"
+                description="Use Groq LLM to fill fields that heuristics can't match"
+              />
+
+              {settings.enableGroq && (
+                <div className="mt-4 pt-4 border-t border-white/5 space-y-4 animate-slide-up">
+                  {/* API Key */}
+                  <div>
+                    <label className="section-title flex items-center gap-1.5">
+                      <Key className="w-3.5 h-3.5 text-white/40" />
+                      Groq API Key
+                    </label>
+                    <input
+                      type="password"
+                      placeholder="gsk_xxxxxxxxxxxxxxxxxxxxxxxx"
+                      value={settings.groqApiKey}
+                      onChange={(e) => updateSettings({ groqApiKey: e.target.value })}
+                      className="input-field font-mono text-xs"
+                      autoComplete="off"
+                    />
+                    <p className="text-[10px] text-white/30 mt-1">
+                      Stored locally only. Never sent to any server except Groq's API.
+                    </p>
+                  </div>
+
+                  {/* Model Selection */}
+                  <div>
+                    <label className="section-title">Model</label>
+                    <select
+                      value={settings.groqModel}
+                      onChange={(e) => updateSettings({ groqModel: e.target.value })}
+                      className="input-field text-sm cursor-pointer"
+                    >
+                      <option value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile</option>
+                      <option value="llama-3.1-8b-instant">Llama 3.1 8B Instant</option>
+                      <option value="mixtral-8x7b-32768">Mixtral 8x7B</option>
+                    </select>
+                  </div>
+
+                  {/* Resume Text */}
+                  <div>
+                    <label className="section-title">Resume / Profile Text</label>
+                    <textarea
+                      placeholder={"Paste your full resume or profile text here...\n\nExample:\nJohn Doe\nSoftware Engineer at Google\njohn@email.com | (555) 123-4567\n\nExperience:\n- Senior SWE at Google (2020-Present)\n- SWE at Meta (2017-2020)\n\nEducation:\n- M.S. Computer Science, Stanford University\n- B.S. Computer Science, MIT"}
+                      value={settings.resumeText}
+                      onChange={(e) => updateSettings({ resumeText: e.target.value })}
+                      rows={8}
+                      className="input-field text-xs font-mono resize-y min-h-[120px]"
+                    />
+                    <div className="flex items-center justify-between mt-1">
+                      <p className="text-[10px] text-white/30">
+                        This text is sent to Groq when AI fallback is triggered.
+                      </p>
+                      <span className="text-[10px] text-white/20 font-mono">
+                        {settings.resumeText.length} chars
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Status indicator */}
+                  <div className={`flex items-center gap-2 px-3 py-2 rounded-lg border ${
+                    settings.groqApiKey && settings.resumeText
+                      ? 'bg-emerald-500/10 border-emerald-500/20'
+                      : 'bg-amber-500/10 border-amber-500/20'
+                  }`}>
+                    {settings.groqApiKey && settings.resumeText ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+                        <p className="text-xs text-emerald-300/80">AI fallback is configured and ready.</p>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                        <p className="text-xs text-amber-300/80">
+                          {!settings.groqApiKey && !settings.resumeText
+                            ? 'API key and resume text are required.'
+                            : !settings.groqApiKey
+                            ? 'API key is required.'
+                            : 'Resume text is required.'}
+                        </p>
+                      </>
+                    )}
+                  </div>
+
+                  {/* AI Live Diagnostics Dashboard */}
+                  {settings.enableGroq && aiStatus && (
+                    <div className="mt-3 p-3 rounded-lg bg-purple-500/5 border border-purple-500/10 text-xs">
+                      <div className="flex items-center gap-1.5 font-medium text-purple-300/90 mb-1">
+                        <Brain className="w-3.5 h-3.5 text-purple-400 animate-pulse" />
+                        <span>AI Fallback Diagnostics</span>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-white/50 text-[11px]">
+                          <span>Last Status:</span>
+                          <span className="font-mono text-purple-200">{aiStatus}</span>
+                        </div>
+                        {aiError && (
+                          <div className="text-[11px] text-red-400/90 bg-red-500/5 border border-red-500/10 p-2 rounded mt-1.5 font-mono break-all whitespace-pre-wrap">
+                            Error: {aiError}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

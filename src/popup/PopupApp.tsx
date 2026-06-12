@@ -102,13 +102,34 @@ export default function PopupApp() {
         type: 'FILL_FORM',
         payload: {
           profileFields: activeProfile.fields,
-          settings,
           domainMappings,
           domain: currentDomain,
+          settings: {
+            fillOnlyEmpty: settings.fillOnlyEmpty ?? true,
+            skipHidden: settings.skipHidden ?? true,
+            highlightFilled: settings.highlightFilled ?? true,
+            confidenceThreshold: settings.confidenceThreshold ?? 0.6,
+            enableConfidenceThreshold: settings.enableConfidenceThreshold ?? true,
+          },
+          ai: {
+            enableGroq: settings.enableGroq ?? false,
+            groqApiKey: settings.groqApiKey ?? '',
+            groqModel: settings.groqModel ?? 'llama-3.3-70b-versatile',
+            resumeText: settings.resumeText ?? '',
+          },
         },
       });
       if (response?.success) {
-        showToast(`Filled ${response.filledCount ?? ''} fields successfully!`, 'success');
+        let msg = `Filled ${response.filledCount ?? 0} fields successfully!`;
+        if (response.aiError) {
+          msg += ` (AI failed: ${response.aiError})`;
+          showToast(msg, 'error');
+        } else if (response.aiSkippedReason && settings.enableGroq) {
+          msg += ` (AI skipped: ${response.aiSkippedReason})`;
+          showToast(msg, 'info');
+        } else {
+          showToast(msg, 'success');
+        }
       } else {
         showToast(response?.error || 'Fill completed', 'info');
       }

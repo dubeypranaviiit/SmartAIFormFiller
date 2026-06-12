@@ -4,6 +4,9 @@
  * Implements the multi-tiered priority matching system that maps form
  * elements to profile field keys.  Handles form scanning, matching,
  * and value filling with React/Vue/Angular event compatibility.
+ *
+ * Supports standard inputs, contenteditable divs, role="textbox" elements,
+ * and Google Forms / LinkedIn specific selectors.
  */
 
 import type {
@@ -31,7 +34,7 @@ interface FillSettings {
   enableConfidenceThreshold: boolean;
 }
 
-type FormElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+export type FormElement = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
 
 // ────────────────────────────────────────────────────────────────────
 // 1. Get Form Fields
@@ -43,21 +46,68 @@ const EXCLUDED_INPUT_TYPES = new Set([
 ]);
 
 /**
- * Scans the current page for all fillable input, textarea, and select
- * elements.  Filters out submit, button, reset, image, file, and hidden
- * input types.
+ * Scans the current page for all fillable form elements.
+ * Detects standard input/textarea/select AND non-standard elements:
+ * - [contenteditable] divs (Google Docs, modern SPAs)
+ * - [role="textbox"] elements (Google Forms, LinkedIn, etc.)
+ * - [role="combobox"] elements
+ * - Google Forms specific selectors
  */
 export function getFormFields(): FormElement[] {
-  const all = document.querySelectorAll<FormElement>(
-    'input, textarea, select'
-  );
+  const seen = new WeakSet<Element>();
   const elements: FormElement[] = [];
 
-  for (const el of Array.from(all)) {
+  // 1. Standard form elements
+  const standardFields = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+    'input, textarea, select'
+  );
+  for (const el of Array.from(standardFields)) {
     if (el instanceof HTMLInputElement) {
       const type = (el.type || 'text').toLowerCase();
       if (EXCLUDED_INPUT_TYPES.has(type)) continue;
     }
+    seen.add(el);
+    elements.push(el);
+  }
+
+  // 2. Contenteditable elements (Google Docs, Notion, modern editors)
+  const editableElements = document.querySelectorAll<HTMLElement>(
+    '[contenteditable="true"], [contenteditable=""]'
+  );
+  for (const el of Array.from(editableElements)) {
+    if (seen.has(el)) continue;
+    // Skip very large contenteditable regions (likely the entire page editor)
+    if (el === document.body) continue;
+    if (el.tagName === 'BODY' || el.tagName === 'HTML') continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    seen.add(el);
+    elements.push(el);
+  }
+
+  // 3. ARIA role-based inputs (Google Forms, LinkedIn, etc.)
+  const ariaInputs = document.querySelectorAll<HTMLElement>(
+    '[role="textbox"], [role="combobox"], [role="spinbutton"]'
+  );
+  for (const el of Array.from(ariaInputs)) {
+    if (seen.has(el)) continue;
+    // Don't add if this element already contains a standard input we've captured
+    const standardChild = el.querySelector('input, textarea, select');
+    if (standardChild && seen.has(standardChild)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) continue;
+    seen.add(el);
+    elements.push(el);
+  }
+
+  // 4. Google Forms specific: custom input classes that might be missed
+  const gFormInputs = document.querySelectorAll<HTMLElement>(
+    '.quantumWizTextinputPaperinputInput, .quantumWizTextinputPapertextareaInput, ' +
+    '.whsOnd, .KHxj8b, .zHQkBf'
+  );
+  for (const el of Array.from(gFormInputs)) {
+    if (seen.has(el)) continue;
+    seen.add(el);
     elements.push(el);
   }
 
@@ -215,53 +265,112 @@ export function fillFormFields(
 // ────────────────────────────────────────────────────────────────────
 
 /**
- * Dispatches `input`, `change`, and `blur` events on the element.
- * All events bubble so ancestor listeners (React synthetic events,
- * Vue v-model, Angular change detection) will fire.
+ * Dispatches comprehensive events on the element for maximum
+ * framework compatibility (React, Vue, Angular, Google Forms, LinkedIn).
+ * Fires: focus, input (InputEvent), change, blur, and keyboard events.
  */
 export function dispatchEvents(element: FormElement): void {
-  element.dispatchEvent(new Event('input', { bubbles: true }));
+  // Focus the element first
+  element.focus();
+  element.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+
+  // Use InputEvent for better framework compatibility (React, Angular, Google Forms)
+  try {
+    element.dispatchEvent(new InputEvent('input', {
+      bubbles: true,
+      cancelable: true,
+      inputType: 'insertText',
+      data: getElementValue(element),
+    }));
+  } catch {
+    // Fallback for environments that don't support InputEvent well
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
   element.dispatchEvent(new Event('change', { bubbles: true }));
   element.dispatchEvent(new Event('blur', { bubbles: true }));
+
+  // Fire keyboard events for frameworks that listen to keystrokes (Google Forms, LinkedIn)
+  const keyEvents: Array<'keydown' | 'keypress' | 'keyup'> = ['keydown', 'keypress', 'keyup'];
+  for (const eventType of keyEvents) {
+    element.dispatchEvent(new KeyboardEvent(eventType, {
+      bubbles: true,
+      cancelable: true,
+      key: ' ',
+      code: 'Space',
+    }));
+  }
 }
 
 // ────────────────────────────────────────────────────────────────────
-// 5. Set Native Value (React compatibility)
+// 5. Set Native Value (React / contenteditable compatibility)
 // ────────────────────────────────────────────────────────────────────
 
 /**
- * Uses the native HTMLInputElement/HTMLTextAreaElement value setter
- * to bypass React's synthetic state tracking.
- *
- * React overwrites the `value` property on controlled inputs.
- * Setting via the *native* descriptor re-triggers React's change
- * detection path.
+ * Sets the value on a form element, handling:
+ * - Standard inputs/textareas via native descriptor (React compat)
+ * - Contenteditable divs via execCommand + textContent fallback
+ * - role="textbox" elements
  */
 export function setNativeValue(
-  element: HTMLInputElement | HTMLTextAreaElement,
+  element: FormElement,
   value: string
 ): void {
-  // Attempt native setter (works in Chrome/Firefox)
-  const inputDescriptor = Object.getOwnPropertyDescriptor(
-    HTMLInputElement.prototype,
-    'value'
-  );
-  const textareaDescriptor = Object.getOwnPropertyDescriptor(
-    HTMLTextAreaElement.prototype,
-    'value'
-  );
+  // Handle contenteditable / role=textbox elements
+  if (isContentEditable(element)) {
+    // Focus first to activate the element
+    element.focus();
 
-  const descriptor =
-    element instanceof HTMLTextAreaElement
-      ? textareaDescriptor
-      : inputDescriptor;
+    // Clear existing content
+    element.textContent = '';
 
-  if (descriptor && descriptor.set) {
-    descriptor.set.call(element, value);
-  } else {
-    // Fallback – direct assignment
-    element.value = value;
+    // Use execCommand for best framework compatibility (works with Google Forms)
+    const success = document.execCommand('insertText', false, value);
+
+    if (!success) {
+      // Fallback: direct text assignment
+      element.textContent = value;
+    }
+    return;
   }
+
+  // Standard input/textarea elements
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    // Attempt native setter (works in Chrome/Firefox)
+    const inputDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value'
+    );
+    const textareaDescriptor = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value'
+    );
+
+    const descriptor =
+      element instanceof HTMLTextAreaElement
+        ? textareaDescriptor
+        : inputDescriptor;
+
+    if (descriptor && descriptor.set) {
+      descriptor.set.call(element, value);
+    } else {
+      // Fallback – direct assignment
+      element.value = value;
+    }
+  }
+}
+
+/**
+ * Check if an element is a contenteditable element (not a standard form input).
+ */
+export function isContentEditable(element: FormElement): boolean {
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
+    return false;
+  }
+  return element.isContentEditable ||
+         element.getAttribute('contenteditable') === 'true' ||
+         element.getAttribute('contenteditable') === '' ||
+         element.getAttribute('role') === 'textbox';
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -365,9 +474,10 @@ function checkSavedMapping(
 
 /**
  * Check if a form element is visually hidden.
+ * Checks the element itself plus parent chain for hidden ancestors.
  */
-function isElementHidden(element: FormElement): boolean {
-  if (element.type === 'hidden') return true;
+export function isElementHidden(element: FormElement): boolean {
+  if (element instanceof HTMLInputElement && element.type === 'hidden') return true;
 
   const style = window.getComputedStyle(element);
   if (style.display === 'none') return true;
@@ -378,17 +488,34 @@ function isElementHidden(element: FormElement): boolean {
   const rect = element.getBoundingClientRect();
   if (rect.width === 0 && rect.height === 0) return true;
 
+  // Check parent chain for hidden ancestors (important for contenteditable in complex DOMs)
+  let parent = element.parentElement;
+  let depth = 0;
+  while (parent && depth < 5) {
+    const parentStyle = window.getComputedStyle(parent);
+    if (parentStyle.display === 'none' || parentStyle.visibility === 'hidden') {
+      return true;
+    }
+    parent = parent.parentElement;
+    depth++;
+  }
+
   return false;
 }
 
 /**
  * Get the current value of a form element.
+ * Handles standard inputs, selects, and contenteditable elements.
  */
-function getElementValue(element: FormElement): string {
+export function getElementValue(element: FormElement): string {
   if (element instanceof HTMLSelectElement) {
     return element.value;
   }
-  return element.value || '';
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    return element.value || '';
+  }
+  // Contenteditable / role=textbox elements
+  return (element.textContent || element.innerText || '').trim();
 }
 
 /**
